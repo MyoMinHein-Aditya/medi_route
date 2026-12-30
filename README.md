@@ -40,7 +40,7 @@ The app sends its position while a trip is active, and the server decides:
 | Two positions in a row more than 50 m (plus GPS accuracy) off the route | The route is replaced |
 | Every 30 seconds, a way saves at least 60 seconds and 10% of the time left | It is offered; the driver accepts or keeps the current one |
 | A block is reported on the road ahead | A way around is offered at once |
-| GPS accuracy worse than 100 m | The position is ignored |
+| GPS accuracy worse than 150 m | The position is ignored |
 
 At each 30-second check the arrival time is updated to the current speeds.
 

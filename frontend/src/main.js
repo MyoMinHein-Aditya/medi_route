@@ -3,6 +3,8 @@ import { createApi } from './api.js';
 import { h } from './dom.js';
 import { distanceKm } from './geo.js';
 import {
+  MAX_ACCURACY_M,
+  believable,
   isStale,
   shouldSend,
   simulatePosition,
@@ -19,7 +21,6 @@ const KEEP_CURRENT_MS = 2 * 60_000; // after "Keep current", no further faster-r
 const REPORTS_EVERY_MS = 30_000;
 const TRAFFIC_EVERY_MS = 10_000;
 const TOMTOM_EVERY_MS = 2 * 60_000; // each refresh uses up part of the free allowance
-const SHOWABLE_ACCURACY_M = 1000; // vaguer than this, a fix says nothing about where the vehicle is
 const HEADING_MPS = 1.5; // slower than this, the phone's own heading is noise
 const LIST_MOVED_KM = 0.5;
 const FORMER_ROUTE_MS = 20_000; // how long the replaced route stays on the map
@@ -403,7 +404,7 @@ async function keepScreenOn() {
 }
 
 function onFix(fix) {
-  if (!state.watching) return;
+  if (!state.watching || !believable(fix, state.fix)) return;
   state.gpsError = '';
   state.fix = fix;
   followRoute();
@@ -534,7 +535,7 @@ function renderGuide() {
 function renderMap() {
   const { trip, path, fix, hospital, progress, offRoute } = state;
   let position = null;
-  const shown = fix && fix.accuracy <= SHOWABLE_ACCURACY_M ? fix : null;
+  const shown = fix && fix.accuracy <= MAX_ACCURACY_M ? fix : null;
   if (state.former && Date.now() > state.former.until) state.former = null;
   if (shown) {
     // Direction of travel: the phone's while moving, else the road's, else the last one known.

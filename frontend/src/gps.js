@@ -1,12 +1,26 @@
 // The device's position, and what it is good enough for.
-export const MAX_ACCURACY_M = 100; // worse fixes are shown but neither sent nor navigated by
+import { distanceKm } from './geo.js';
+
+export const MAX_ACCURACY_M = 150; // laptops on Wi-Fi manage about 100 m // worse fixes are shown but neither sent nor navigated by
 export const STALE_MS = 30_000;
 const MOVING_EVERY_MS = 3500; // the server measures road speed between positions at least 3 s apart
 const STANDING_EVERY_MS = 10_000;
 const STANDING_MPS = 0.5;
+const MAX_MPS = 50; // 180 km/h: a bigger step than this is the device guessing, not the ambulance moving
 
 export const usable = (fix) => Boolean(fix) && fix.accuracy <= MAX_ACCURACY_M;
 export const isStale = (fix, now = Date.now()) => Boolean(fix) && now - fix.at > STALE_MS;
+
+/**
+ * Whether `fix` can follow the `last` one that was believed. Phones mix satellite positions with rough
+ * network guesses, which would throw the vehicle across the map. Once the last one is stale, anything goes.
+ */
+export function believable(fix, last) {
+  if (!usable(last) || fix.at - last.at > STALE_MS) return true;
+  if (!usable(fix)) return false;
+  const moved = distanceKm(last, fix) * 1000 - fix.accuracy - last.accuracy;
+  return moved <= (MAX_MPS * Math.max(1000, fix.at - last.at)) / 1000;
+}
 
 /**
  * Whether to send `fix`; `last` is `{at, sentAt}` of the previous one. A fix is repeated only when it
