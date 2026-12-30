@@ -7,6 +7,8 @@ import { AMBULANCE } from '../../src/services/nav/costing.js';
 import { decodePolyline, metres, nearestOnLine, viaPoints } from '../../src/services/nav/geo.js';
 import { stretchOf } from '../../src/services/nav/stretch.js';
 import { offerReason } from '../../src/services/nav/rerouteRule.js';
+import { isBlockingIncident } from '../../src/services/nav/tomtomClient.js';
+import { edgeSpeed, levelOf, median, selectEdgeSpeed } from '../../src/services/nav/trafficService.js';
 import { encodeSpeed, openTrafficTar } from '../../src/services/nav/trafficTar.js';
 
 /** A one-member tar holding a traffic tile with `edges` empty records. */
@@ -59,6 +61,62 @@ describe('ambulance costing', () => {
     const options = AMBULANCE.costing_options[AMBULANCE.costing];
     assert.equal(options.private_access_penalty, 43_200);
     assert.equal(options.destination_only_penalty, 43_200);
+  });
+});
+
+describe('traffic consensus', () => {
+  it('requires two trips, computes median, and keeps simulated speeds isolated from real consensus', () => {
+    assert.equal(median([10, 40, 20]), 20);
+    assert.equal(median([10, 20, 30, 40]), 25);
+    assert.equal(edgeSpeed([30], 2), null);
+    assert.equal(edgeSpeed([20, 40], 2), 30);
+    assert.equal(levelOf(10, 50), 'heavy');
+    assert.equal(levelOf(25, 50), 'slow');
+    assert.equal(levelOf(40, 50), 'free');
+
+    // 1 real + 1 simulated must not form consensus or leak simulated speed
+    assert.equal(
+      selectEdgeSpeed(
+        [
+          { kph: 45, simulated: false },
+          { kph: 5, simulated: true },
+        ],
+        2,
+      ),
+      null,
+    );
+    // 2 real + 1 simulated must use only the real median and stay real
+    assert.deepEqual(
+      selectEdgeSpeed(
+        [
+          { kph: 40, simulated: false },
+          { kph: 50, simulated: false },
+          { kph: 5, simulated: true },
+        ],
+        2,
+      ),
+      { kph: 45, simulated: false },
+    );
+    // 2 simulated with <2 real produces labelled simulated traffic
+    assert.deepEqual(
+      selectEdgeSpeed(
+        [
+          { kph: 5, simulated: true },
+          { kph: 7, simulated: true },
+        ],
+        2,
+      ),
+      { kph: 6, simulated: true },
+    );
+  });
+
+  it('flags blocking only impassable external incidents for rerouting', () => {
+    assert.equal(isBlockingIncident({ type: 'road_closed', delaySeconds: 0 }), true);
+    assert.equal(isBlockingIncident({ type: 'accident', delaySeconds: 30 }), true);
+    assert.equal(isBlockingIncident({ type: 'jam', delaySeconds: 60 }), false);
+    assert.equal(isBlockingIncident({ type: 'jam', delaySeconds: 180 }), false); // road speeds cover jams
+    assert.equal(isBlockingIncident({ type: 'lane_closed' }), false);
+    assert.equal(isBlockingIncident({ type: 'roadworks', delaySeconds: 0 }), false);
   });
 });
 

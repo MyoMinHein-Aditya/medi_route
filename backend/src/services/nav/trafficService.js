@@ -29,15 +29,26 @@ export function median(values) {
 export const edgeSpeed = (values, minVehicles = env.TRAFFIC_MIN_VEHICLES) =>
   values.length >= minVehicles ? median(values) : null;
 
+/** Picks the speed our own vehicles give an edge: real trips first, simulated ones never mixed in. */
+export function selectEdgeSpeed(values, minVehicles = env.TRAFFIC_MIN_VEHICLES) {
+  for (const simulated of [false, true]) {
+    const speeds = values.filter((value) => Boolean(value.simulated) === simulated).map((value) => value.kph);
+    const kph = edgeSpeed(speeds, minVehicles);
+    if (kph !== null) return { kph, simulated };
+  }
+  return null;
+}
+
 /** Our own ambulances win where enough of them were seen; otherwise TomTom's speed, if it was asked. */
 async function apply(edgeId) {
   const values = await samples.getSamples(edgeId);
-  let kph = edgeSpeed(values.map((value) => value.kph));
+  const own = selectEdgeSpeed(values);
+  let kph = own?.kph ?? null;
   const tomtom = kph === null;
   let level;
   if (tomtom) ({ kph, level } = (await samples.getTomTom(edgeId)) ?? { kph: null });
   if (kph !== null) {
-    const simulated = !tomtom && values.some((value) => value.simulated);
+    const simulated = own?.simulated ?? false;
     if (file()?.write(edgeId, kph)) live.set(String(edgeId), { kph, simulated, tomtom, level });
   } else if (live.delete(String(edgeId))) {
     file()?.write(edgeId, null);

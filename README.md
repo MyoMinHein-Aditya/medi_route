@@ -21,6 +21,7 @@ through an API. The included driver website, which needs no key, is a working ex
   around; the recentre button follows again.
 - The route is coloured by traffic: blue where it flows, yellow where it is slow, red where it is jammed.
 - A **Reroute** button that recalculates the best route from where you are.
+- TomTom incident alerts as orange dots (tap one to read it). Routes go round closures, floods and accidents.
 - A new route after a wrong turn, an offer when a faster or unblocked way appears, and the old route shown
   briefly after a change.
 - **Change** to pick another hospital during a trip.

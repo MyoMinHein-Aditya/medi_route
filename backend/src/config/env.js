@@ -33,6 +33,7 @@ const schema = z.object({
   TOMTOM_MONTHLY_TILE_LIMIT: positiveInt(190_000),
   // Road-speed requests to TomTom in a calendar month before routes stop using it (free allowance: 20,000).
   TOMTOM_MONTHLY_SEGMENT_LIMIT: positiveInt(19_000),
+  TOMTOM_MONTHLY_INCIDENT_LIMIT: positiveInt(19_000),
   // Hospital list exported from OpenStreetMap by scripts/prepare-routing.ps1.
   HOSPITALS_PATH: z
     .string()

@@ -60,6 +60,7 @@ const state = {
   keepUntil: 0,
   reports: [],
   reportsAt: 0,
+  incidents: [],
   roads: [],
   roadsAt: 0,
   tomtomAt: Date.now(),
@@ -343,8 +344,14 @@ async function loadHospitals() {
 
 async function loadReports() {
   state.reportsAt = Date.now();
+  const bounds = new URLSearchParams(map.bounds());
   try {
-    state.reports = await api('GET', `/reports?${new URLSearchParams(map.bounds())}`);
+    const [reports, incidents] = await Promise.all([
+      api('GET', `/reports?${bounds}`),
+      api('GET', `/incidents?${bounds}`).catch(() => state.incidents)
+    ]);
+    state.reports = reports;
+    state.incidents = incidents;
     state.online = true;
     render();
   } catch (error) {
@@ -391,6 +398,7 @@ let stopWatching = () => {};
 let screenLock = null;
 async function keepScreenOn() {
   if (!state.watching || document.visibilityState !== 'visible') return;
+  if (screenLock && !screenLock.released) return;
   screenLock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
 }
 
@@ -410,7 +418,8 @@ function onFix(fix) {
 function toggleGps() {
   if (state.watching) {
     stopWatching();
-    screenLock?.release();
+    screenLock?.release().catch(() => {});
+    screenLock = null;
     Object.assign(state, { watching: false, fix: null, sent: null });
     return render();
   }
@@ -550,6 +559,7 @@ function renderMap() {
     former: state.former?.geometry,
     congestion: trip?.route.congestion,
     reports: state.reports,
+    incidents: state.incidents,
     roads: state.roads
   });
 }

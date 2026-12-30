@@ -54,6 +54,7 @@ export function createNavMap(container, { onTomTom } = {}) {
   const traffic = L.layerGroup().addTo(map);
   const offered = L.polyline([], { color: '#0b2a44', weight: 5, dashArray: '8 10' }).addTo(map);
   const blocks = L.layerGroup().addTo(map);
+  const incidents = L.layerGroup().addTo(map); // TomTom's closures, accidents and jams
   const arrow = h('span', { class: 'drv-arrow' });
   const spread = L.circle(HOME, { radius: 0, weight: 1, color: '#0f8b8d', fillOpacity: 0.12 });
   const unit = L.marker(HOME, {
@@ -232,6 +233,17 @@ export function createNavMap(container, { onTomTom } = {}) {
             .setStyle({ fillColor: '#d93a45' })
             .bindTooltip(h('span', null, report.type.replace('_', ' ')))
             .addTo(blocks);
+        }
+      }
+
+      if (changedIn('incidents', scene.incidents)) {
+        incidents.clearLayers();
+        for (const item of scene.incidents ?? []) {
+          const label = item.from ? `${item.description} (${item.from})` : item.description;
+          L.circleMarker(latLng(item), { radius: 8, color: '#fff', weight: 2, fillOpacity: 0.95 })
+            .setStyle({ fillColor: '#f08c00' })
+            .bindTooltip(h('span', null, label))
+            .addTo(incidents);
         }
       }
 

@@ -81,7 +81,7 @@ services:
       args:
         VITE_MAP_TILE_URL: ${VITE_MAP_TILE_URL:-https://tile.openstreetmap.org/{z}/{x}/{y}.png}
     profiles: [app]
-    ports: ["127.0.0.1:8080:80"]
+    ports: ["127.0.0.1:${FRONTEND_PORT:-8080}:80"]
     networks:
       default:
         ipv4_address: 172.28.0.10

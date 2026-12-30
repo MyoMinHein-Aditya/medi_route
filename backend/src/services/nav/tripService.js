@@ -5,6 +5,7 @@ import { logger } from '../../utils/logger.js';
 import { AMBULANCE } from './costing.js';
 import { lineMetres, metres, nearestOnLine, viaPoints } from './geo.js';
 import { BLOCK_NEAR_M, OFF_ROUTE_FIXES, OFF_ROUTE_M, RECHECK_MS, offerReason } from './rerouteRule.js';
+import { blockingIncidents } from './tomtomClient.js';
 import * as tomtom from './tomtomSpeeds.js';
 import * as traffic from './trafficService.js';
 import * as router from './valhallaClient.js';
@@ -40,6 +41,12 @@ const trafficNote = () => {
   };
 };
 
+/** What to drive round: ambulance crews' reports, and TomTom's closures, floods and accidents. */
+async function activeBlocks(area) {
+  const [reports, external] = await Promise.all([navigation.listActiveReports(area), blockingIncidents(area)]);
+  return [...reports, ...external];
+}
+
 /** Fastest route that avoids reported blocks; if none exists, says that the blocks were ignored. */
 async function fastest(from, to, reported) {
   // A block where the ambulance stands, or at the hospital's door, cannot be driven round: avoiding it
@@ -67,7 +74,7 @@ async function bestRoute(from, to, blocks) {
 }
 
 async function findRoute(origin, destination) {
-  const blocks = await navigation.listActiveReports(areaAround(origin, destination));
+  const blocks = await activeBlocks(areaAround(origin, destination));
   return bestRoute(origin, destination, blocks);
 }
 
@@ -147,7 +154,7 @@ export async function addPosition({ id: clientId, simulated }, tripId, input) {
     edges: input.simulated ? [] : await learnSpeed(trip, state.last, position, simulated),
   };
 
-  const blocks = await navigation.listActiveReports(areaAround(position, trip.destination));
+  const blocks = await activeBlocks(areaAround(position, trip.destination));
   const remaining = [[position.latitude, position.longitude], ...line.slice(nearest.segment + 1)];
   const blockedAhead = blocks.some(
     (b) => metres(b, position) > AT_END_M && nearestOnLine(b, remaining).distance < BLOCK_NEAR_M,

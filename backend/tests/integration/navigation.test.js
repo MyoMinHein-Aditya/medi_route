@@ -31,11 +31,14 @@ function encode(points) {
 
 // `congested` makes the straight road slow; the router then prefers a detour to the north.
 const world = { congested: false, requests: [] };
-const tomtom = { requests: [], speedRequests: [] };
+const tomtom = { requests: [], speedRequests: [], incidents: [] };
 const fake = createServer((req, res) => {
   if (req.url.startsWith('/traffic/map/')) {
     tomtom.requests.push(req.url);
     return res.end('png bytes');
+  }
+  if (req.url.startsWith('/traffic/services/5/')) {
+    return res.end(JSON.stringify({ incidents: tomtom.incidents }));
   }
   if (req.url.startsWith('/traffic/services/')) {
     tomtom.speedRequests.push(req.url);
@@ -159,6 +162,24 @@ describe('routing API', () => {
     assert.deepEqual(next.route.geometry[0], [here.latitude, here.longitude]);
     expectStatus(await other('post', `/trips/${trip.tripId}/reroute`, here), 404);
     expectStatus(await as('post', `/trips/${trip.tripId}/reroute`, {}), 400);
+  });
+
+  it('shows TomTom incidents and drives round closures but not jams', async () => {
+    const incident = (id, iconCategory) => ({
+      geometry: { type: 'Point', coordinates: [73.18, 22.3] },
+      properties: { id, iconCategory, events: [{ description: id }], delay: 300 },
+    });
+    // An area is asked about once per half minute, so each case uses its own.
+    const plan = async (longitude) =>
+      expectStatus(await as('post', '/route', { origin: { latitude: 22.3, longitude }, destination: Z }), 200);
+    await context.pool.query('UPDATE road_reports SET expires_at = now()');
+    tomtom.incidents = [incident('queue', 6)];
+    assert.equal((await plan(73.13)).geometry.length, 2);
+    tomtom.incidents = [incident('closed', 8)];
+    assert.equal((await plan(73.11)).geometry.length, 3); // round by the north
+    const list = expectStatus(await as('get', '/incidents?south=22&north=22.5&west=73&east=73.5'), 200);
+    assert.equal(list[0].type, 'road_closed');
+    tomtom.incidents = [];
   });
 
   it('still avoids other blocks when one is reported where the ambulance stands', async () => {

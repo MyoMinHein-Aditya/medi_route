@@ -4,3 +4,5 @@ test
 .env*
 Dockerfile
 .dockerignore
+postcss.config.js
+tailwind.config.js

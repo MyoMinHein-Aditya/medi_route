@@ -6,3 +6,5 @@ dist/
 .pytest_cache/
 .ruff_cache/
 routing-data/
+docs/PRD_GAP_ANALYSIS_AND_EXECUTION_PLAN.md
+MANIFEST.md

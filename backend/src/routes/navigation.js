@@ -4,6 +4,7 @@ import { rateLimiter } from '../middlewares/rateLimiter.js';
 import { validateRequest } from '../middlewares/validateRequest.js';
 import { findHospitals } from '../services/nav/hospitals.js';
 import { trafficTile } from '../services/nav/tomtom.js';
+import { incidents } from '../services/nav/tomtomClient.js';
 import * as trips from '../services/nav/tripService.js';
 import * as schemas from '../validators/navigation.js';
 
@@ -34,6 +35,7 @@ export function navigationRoutes(limits, access) {
   handle('post', '/trips/:id/end', schemas.byId, (_id, { params }, client) => trips.endTrip(client, params.id));
   handle('post', '/reports', schemas.report, (client, { body }) => trips.addReport(client, body), 201);
   handle('get', '/traffic', schemas.reportArea, (_client, { query }) => trips.listTraffic(query));
+  handle('get', '/incidents', schemas.reportArea, (_client, { query }) => incidents(query));
   router.get('/traffic-tiles/:z/:x/:y', validateRequest(schemas.tile), async (req, res) => {
     const image = await trafficTile(req.validated.params);
     res.set('Cache-Control', 'private, max-age=60').type('png').send(image);

@@ -52,3 +52,9 @@ route that are slow now. The rest is free or has no traffic data.
 
 `POST /v1/nav/trips/:id/reroute` with `{ latitude, longitude }` recalculates the best route from there, replaces the
 trip's route, drops any pending offer and returns the trip.
+
+### Incidents
+
+`GET /v1/nav/incidents?south&north&west&east` returns TomTom's present incidents:
+`[{ id, latitude, longitude, type, description, delaySeconds, from, to }]`, or `[]` without a key. Routes avoid
+`road_closed`, `flooded` and `accident`; jams and lane closures count through road speeds only.
