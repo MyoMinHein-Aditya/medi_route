@@ -46,10 +46,54 @@ export function watchPosition(onFix, onError) {
         denied: error.code === error.PERMISSION_DENIED,
         message:
           error.code === error.PERMISSION_DENIED
-            ? 'Location permission was refused. Allow it for this site and press Start GPS again.'
-            : 'GPS position is not available right now.'
+            ? 'Location is blocked. Allow it for this site (icon beside the address) and for the browser in your phone or computer settings, then press Start GPS.'
+            : error.code === error.TIMEOUT
+              ? 'No location yet. Turn location on, and move near a window or outside.'
+              : 'This device cannot find its location. Check that location is turned on.'
       }),
     { enableHighAccuracy: true, maximumAge: 2000, timeout: 20_000 }
   );
   return () => navigator.geolocation.clearWatch(id);
+}
+
+const TEST_KPH = 30;
+const TEST_EVERY_MS = 1000;
+
+/**
+ * A test drive for a device without GPS: starts at `from` and follows whatever line `ahead()` returns
+ * (the rest of the route, from the present position). Fixes are marked simulated.
+ */
+export function simulatePosition(from, ahead, onFix) {
+  let at = { latitude: from.latitude, longitude: from.longitude };
+  const step = () => {
+    let left = (TEST_KPH / 3.6) * (TEST_EVERY_MS / 1000); // metres to move this time
+    let heading = null;
+    let moved = false;
+    for (const [latitude, longitude] of ahead()) {
+      const north = (latitude - at.latitude) * 111_195;
+      const east = (longitude - at.longitude) * 111_195 * Math.cos((at.latitude * Math.PI) / 180);
+      const span = Math.hypot(north, east);
+      if (span < 0.5) continue;
+      heading = ((Math.atan2(east, north) * 180) / Math.PI + 360) % 360;
+      moved = true;
+      const share = Math.min(1, left / span);
+      at = {
+        latitude: at.latitude + (latitude - at.latitude) * share,
+        longitude: at.longitude + (longitude - at.longitude) * share
+      };
+      left -= span * share;
+      if (left <= 0) break;
+    }
+    onFix({
+      ...at,
+      accuracy: 5,
+      speed: moved ? TEST_KPH / 3.6 : 0,
+      heading,
+      at: Date.now(),
+      simulated: true
+    });
+  };
+  step();
+  const timer = setInterval(step, TEST_EVERY_MS);
+  return () => clearInterval(timer);
 }

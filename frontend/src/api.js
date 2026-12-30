@@ -1,4 +1,4 @@
-// The routing API. The company's access key is the only credential the driver app holds.
+// The routing API. The website needs no key.
 const TIMEOUT_MS = 10_000;
 
 export class ApiError extends Error {
@@ -8,10 +8,9 @@ export class ApiError extends Error {
   }
 }
 
-export function createApi(getKey) {
+export function createApi() {
   return async function api(method, path, body) {
-    const headers = { 'X-API-Key': getKey() };
-    if (body) headers['Content-Type'] = 'application/json';
+    const headers = body ? { 'Content-Type': 'application/json' } : {};
     let response;
     let payload;
     try {

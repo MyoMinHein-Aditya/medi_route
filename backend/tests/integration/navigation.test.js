@@ -9,7 +9,6 @@ import { client, expectStatus, setup } from '../helpers/setup.js';
 
 const A = { latitude: 22.3, longitude: 73.17 };
 const Z = { latitude: 22.3, longitude: 73.19 };
-const vehicle = { type: 'ambulance' };
 
 function encode(points) {
   let out = '';
@@ -32,7 +31,17 @@ function encode(points) {
 
 // `congested` makes the straight road slow; the router then prefers a detour to the north.
 const world = { congested: false, requests: [] };
+const tomtom = { requests: [], speedRequests: [] };
 const fake = createServer((req, res) => {
+  if (req.url.startsWith('/traffic/map/')) {
+    tomtom.requests.push(req.url);
+    return res.end('png bytes');
+  }
+  if (req.url.startsWith('/traffic/services/')) {
+    tomtom.speedRequests.push(req.url);
+    const coordinate = [{ latitude: 22.3, longitude: 73.175 }, { latitude: 22.3, longitude: 73.18 }];
+    return res.end(JSON.stringify({ flowSegmentData: { currentSpeed: 12, freeFlowSpeed: 40, roadClosure: false, coordinates: { coordinate } } }));
+  }
   let raw = '';
   req.on('data', (chunk) => (raw += chunk));
   req.on('end', () => {
@@ -95,7 +104,7 @@ before(async () => {
   await writeFile(hospitalFile, hospitals.map((line) => `\x1e${line}\n`).join(''));
   await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
   context = await setup({
-    overrides: { VALHALLA_URL: `http://127.0.0.1:${fake.address().port}`, HOSPITALS_PATH: hospitalFile, TRAFFIC_TAR_PATH: trafficPath },
+    overrides: { TOMTOM_API_KEY: 'test-tomtom-key', TOMTOM_URL: `http://127.0.0.1:${fake.address().port}`, VALHALLA_URL: `http://127.0.0.1:${fake.address().port}`, HOSPITALS_PATH: hospitalFile, TRAFFIC_TAR_PATH: trafficPath },
   });
   call = client(context.app);
   as = await company('First');
@@ -113,11 +122,64 @@ after(async () => {
 const age = (tripId) =>
   context.pool.query(`UPDATE nav_trips SET state = jsonb_set(state, '{checkedAt}', '0') WHERE id = $1`, [tripId]);
 const start = async () =>
-  expectStatus(await as('post', '/trips', { origin: A, destination: Z, vehicle }), 201);
+  expectStatus(await as('post', '/trips', { origin: A, destination: Z }), 201);
 const move = async (tripId, position) =>
   expectStatus(await as('post', `/trips/${tripId}/positions`, position), 200);
 
 describe('routing API', () => {
+  it('serves TomTom traffic tiles without giving out the key', async () => {
+    expectStatus(await call('get', '/v1/nav/traffic-tiles/12/2881/1786'), 401);
+    const response = await as('get', '/traffic-tiles/12/2881/1786');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['content-type'], 'image/png');
+    assert.equal(response.body.toString(), 'png bytes');
+    assert.match(tomtom.requests.at(-1), /12\/2881\/1786\.png\?key=test-tomtom-key&tileSize=512$/);
+    expectStatus(await as('get', '/traffic-tiles/2/9/0'), 400);
+  });
+
+  it('asks TomTom how fast the roads of a route are, once per place', async () => {
+    const { getRedis } = await import('../../src/config/database/redis.js');
+    const asked = await getRedis().keys('nav:asked:*');
+    if (asked.length) await getRedis().del(...asked);
+    tomtom.speedRequests.length = 0;
+    const route = expectStatus(await as('post', '/route', { origin: A, destination: Z }), 200);
+    assert.ok(route.traffic.tomtomRoadSegments >= 1);
+    const first = tomtom.speedRequests.length;
+    assert.ok(first >= 1);
+    expectStatus(await as('post', '/route', { origin: A, destination: Z }), 200);
+    assert.equal(tomtom.speedRequests.length, first);
+  });
+
+  it('marks jammed stretches and recalculates the route when asked', async () => {
+    const trip = await start();
+    assert.equal(trip.route.congestion[0].level, 'heavy');
+    assert.equal(trip.route.congestion[0].path.length, 2);
+    const here = { latitude: 22.3, longitude: 73.175 };
+    const next = expectStatus(await as('post', `/trips/${trip.tripId}/reroute`, here), 200);
+    assert.deepEqual(next.route.geometry[0], [here.latitude, here.longitude]);
+    expectStatus(await other('post', `/trips/${trip.tripId}/reroute`, here), 404);
+    expectStatus(await as('post', `/trips/${trip.tripId}/reroute`, {}), 400);
+  });
+
+  it('still avoids other blocks when one is reported where the ambulance stands', async () => {
+    const block = (place) => as('post', '/reports', { ...place, type: 'road_blocked' });
+    const here = expectStatus(await block(A), 201);
+    const ahead = expectStatus(await block({ latitude: 22.3, longitude: 73.18 }), 201);
+    const route = expectStatus(await as('post', '/route', { origin: A, destination: Z }), 200);
+    assert.equal(route.blocksIgnored, false);
+    assert.equal(route.geometry.length, 3); // round by the north
+    for (const report of [here, ahead]) expectStatus(await as('delete', `/reports/${report.id}`), 200);
+  });
+
+  it('lets the website in without a key only when told to, and still refuses a wrong one', async () => {
+    const { createApp } = await import('../../src/app.js');
+    const open = client(createApp({ openDriverApp: true }));
+    const path = '/v1/nav/reports?south=0&north=0&west=0&east=0';
+    expectStatus(await open('get', path), 200);
+    expectStatus(await open('get', path, { headers: { 'x-api-key': 'wrong' } }), 401);
+    expectStatus(await call('get', path), 401);
+  });
+
   it('refuses a missing or wrong key', async () => {
     expectStatus(await call('post', '/v1/nav/route', { body: {} }), 401);
     expectStatus(await call('post', '/v1/nav/route', { headers: { 'X-API-Key': 'mr_wrong' }, body: {} }), 401);
@@ -132,11 +194,12 @@ describe('routing API', () => {
     expectStatus(await as('get', '/hospitals?latitude=22.3'), 400);
   });
 
-  it('routes for the given vehicle and validates input', async () => {
-    const route = expectStatus(await as('post', '/route', { origin: A, destination: Z, vehicle }), 200);
+  it('routes an ambulance and validates input', async () => {
+    const route = expectStatus(await as('post', '/route', { origin: A, destination: Z }), 200);
     assert.equal(route.durationSeconds, 200);
     assert.deepEqual(world.requests.at(-1).date_time, { type: 0 });
-    expectStatus(await as('post', '/route', { origin: A, destination: Z, vehicle: { type: 'boat' } }), 400);
+    expectStatus(await as('post', '/route', { origin: A, destination: Z, vehicle: { type: 'car' } }), 400); // ambulances only
+    expectStatus(await as('post', '/route', { origin: A, destination: Z }), 200);
   });
 
   it('limits how fast one company can call', async () => {
@@ -202,7 +265,7 @@ describe('routing API', () => {
     const sim = await company('Simulator', { simulated: true });
     const trips = [];
     for (let i = 0; i < 2; i += 1) {
-      const trip = expectStatus(await sim('post', '/trips', { origin: A, destination: Z, vehicle }), 201);
+      const trip = expectStatus(await sim('post', '/trips', { origin: A, destination: Z }), 201);
       await context.pool.query(
         `UPDATE nav_trips SET state = jsonb_set(state, '{last}', $2) WHERE id = $1`,
         [trip.tripId, { latitude: 22.3, longitude: 73.175, at: Date.now() - 5000 }],

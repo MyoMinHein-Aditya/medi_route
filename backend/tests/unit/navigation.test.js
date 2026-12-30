@@ -3,7 +3,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, writeSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { costingFor } from '../../src/services/nav/costing.js';
+import { AMBULANCE } from '../../src/services/nav/costing.js';
 import { decodePolyline, metres, nearestOnLine, viaPoints } from '../../src/services/nav/geo.js';
 import { stretchOf } from '../../src/services/nav/stretch.js';
 import { offerReason } from '../../src/services/nav/rerouteRule.js';
@@ -54,15 +54,11 @@ describe('traffic file', () => {
   });
 });
 
-describe('vehicle costing', () => {
-  it('maps vehicles to router profiles', () => {
-    assert.deepEqual(costingFor({ type: 'two_wheeler' }), { costing: 'motorcycle' });
-    assert.deepEqual(costingFor({ type: 'ambulance' }), { costing: 'auto' });
-    assert.deepEqual(costingFor({ type: 'ambulance', height: 2.8 }), {
-      costing: 'truck',
-      costing_options: { truck: { height: 2.8 } },
-    });
-    assert.equal(costingFor({ type: 'truck' }).costing, 'truck');
+describe('ambulance costing', () => {
+  it('never cuts through private or destination-only roads', () => {
+    const options = AMBULANCE.costing_options[AMBULANCE.costing];
+    assert.equal(options.private_access_penalty, 43_200);
+    assert.equal(options.destination_only_penalty, 43_200);
   });
 });
 
@@ -78,23 +74,38 @@ describe('reroute rule', () => {
 });
 
 describe('geometry', () => {
-  const line = [[22.3, 73.17], [22.3, 73.19]];
+  const line = [
+    [22.3, 73.17],
+    [22.3, 73.19],
+  ];
   it('decodes six-decimal polylines', () => {
-    assert.deepEqual(decodePolyline('_izlhA~rlgdF_{geC~ywl@'), [[38.5, -120.2], [40.7, -120.95]]);
+    assert.deepEqual(decodePolyline('_izlhA~rlgdF_{geC~ywl@'), [
+      [38.5, -120.2],
+      [40.7, -120.95],
+    ]);
   });
   it('measures distance to a route', () => {
     const { distance } = nearestOnLine({ latitude: 22.301, longitude: 73.18 }, line);
     assert.ok(distance > 105 && distance < 117, String(distance));
   });
   it('spreads via points along a route', () => {
-    const points = viaPoints([[22.3, 73.17], [22.3, 73.175], [22.3, 73.18], [22.3, 73.185], [22.3, 73.19]]);
+    const points = viaPoints([
+      [22.3, 73.17],
+      [22.3, 73.175],
+      [22.3, 73.18],
+      [22.3, 73.185],
+      [22.3, 73.19],
+    ]);
     assert.ok(points.length >= 2);
     assert.ok(metres(points[0], points[1]) >= 400);
   });
 });
 
 describe('simulator stretch', () => {
-  const line = [[22.3, 73.17], [22.3, 73.19]]; // about 2 km east
+  const line = [
+    [22.3, 73.17],
+    [22.3, 73.19],
+  ]; // about 2 km east
 
   it('starts ahead, steps evenly and stops after its length', () => {
     const points = stretchOf(line, { ahead: 300, length: 400, step: 100 });

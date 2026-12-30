@@ -24,6 +24,15 @@ const schema = z.object({
   TRAFFIC_TAR_PATH: z.string().min(1).optional(),
   // Different trips that must report a road before its live speed is used.
   TRAFFIC_MIN_VEHICLES: positiveInt(2),
+  // 'true': requests without a key are treated as the service's own website. A wrong key is still refused.
+  DRIVER_APP_OPEN: z.enum(['true', 'false']).default('false'),
+  // TomTom live traffic on the driver map. Unset: the map shows only the service's own traffic.
+  TOMTOM_API_KEY: z.string().min(1).optional(),
+  TOMTOM_URL: z.url().default('https://api.tomtom.com'),
+  // Tiles asked from TomTom in a calendar month before the layer switches off (free allowance: 200,000).
+  TOMTOM_MONTHLY_TILE_LIMIT: positiveInt(190_000),
+  // Road-speed requests to TomTom in a calendar month before routes stop using it (free allowance: 20,000).
+  TOMTOM_MONTHLY_SEGMENT_LIMIT: positiveInt(19_000),
   // Hospital list exported from OpenStreetMap by scripts/prepare-routing.ps1.
   HOSPITALS_PATH: z
     .string()

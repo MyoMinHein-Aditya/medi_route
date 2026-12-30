@@ -3,7 +3,7 @@ import * as samples from '../../repositories/redis/traffic.js';
 import { logger } from '../../utils/logger.js';
 import { openTrafficTar } from './trafficTar.js';
 
-const live = new Map(); // edges carrying one of our speeds -> {kph, simulated}
+const live = new Map(); // edges carrying a live speed -> {kph, simulated, tomtom, level (TomTom's)}
 let tar;
 
 function file() {
@@ -29,21 +29,32 @@ export function median(values) {
 export const edgeSpeed = (values, minVehicles = env.TRAFFIC_MIN_VEHICLES) =>
   values.length >= minVehicles ? median(values) : null;
 
+/** Our own ambulances win where enough of them were seen; otherwise TomTom's speed, if it was asked. */
 async function apply(edgeId) {
   const values = await samples.getSamples(edgeId);
-  const kph = edgeSpeed(values.map((value) => value.kph));
+  let kph = edgeSpeed(values.map((value) => value.kph));
+  const tomtom = kph === null;
+  let level;
+  if (tomtom) ({ kph, level } = (await samples.getTomTom(edgeId)) ?? { kph: null });
   if (kph !== null) {
-    if (file()?.write(edgeId, kph)) live.set(String(edgeId), { kph, simulated: values.some((value) => value.simulated) });
+    const simulated = !tomtom && values.some((value) => value.simulated);
+    if (file()?.write(edgeId, kph)) live.set(String(edgeId), { kph, simulated, tomtom, level });
   } else if (live.delete(String(edgeId))) {
     file()?.write(edgeId, null);
   }
-  if (!values.length) await samples.forgetEdge(edgeId);
+  if (!values.length && kph === null) await samples.forgetEdge(edgeId);
 }
 
 export async function recordSpeed(segments, tripId, { kph, simulated }) {
   for (const segment of segments) if (segment.path) await samples.saveShape(segment);
   const edgeIds = segments.map((segment) => segment.id);
   await samples.addSample(edgeIds, tripId, { kph: Math.round(kph), simulated });
+  for (const edgeId of edgeIds) await apply(edgeId);
+}
+
+export async function recordTomTom(segments, { kph, level }) {
+  const edgeIds = segments.map((segment) => segment.id);
+  await samples.setTomTom(edgeIds, { kph: Math.round(kph), level });
   for (const edgeId of edgeIds) await apply(edgeId);
 }
 
@@ -66,11 +77,15 @@ export async function reset() {
   await sweep();
 }
 
-export const status = () => ({
-  enabled: Boolean(file()),
-  liveRoadSegments: live.size,
-  simulatedRoadSegments: [...live.values()].filter((road) => road.simulated).length,
-});
+export function status() {
+  const roads = [...live.values()];
+  return {
+    enabled: Boolean(file()),
+    liveRoadSegments: roads.filter((road) => !road.tomtom).length,
+    simulatedRoadSegments: roads.filter((road) => road.simulated).length,
+    tomtomRoadSegments: roads.filter((road) => road.tomtom).length,
+  };
+}
 
 /** How slow a road is compared with its normal speed. */
 export function levelOf(kph, normalKph) {
@@ -81,11 +96,25 @@ export function levelOf(kph, normalKph) {
 /** Roads with a live speed inside the area, for drawing on a map. */
 export async function roads({ south, north, west, east }, limit = 1000) {
   const found = [];
-  for (const [edgeId, { kph, simulated }] of live) {
+  for (const [edgeId, { kph, simulated, tomtom }] of live) {
     if (found.length >= limit) break;
+    if (tomtom) continue; // TomTom's traffic is drawn from its own tiles
     const shape = await samples.getShape(edgeId);
-    if (!shape?.path.some(([lat, lng]) => lat >= south && lat <= north && lng >= west && lng <= east)) continue;
+    if (!shape?.path.some(([lat, lng]) => lat >= south && lat <= north && lng >= west && lng <= east))
+      continue;
     found.push({ path: shape.path, kph, level: levelOf(kph, shape.normalKph), simulated });
+  }
+  return found;
+}
+
+/** The slow and jammed stretches among a route's road edges, for colouring the route. */
+export async function congestion(edges) {
+  const found = [];
+  for (const edge of edges) {
+    const road = live.get(String(edge.id));
+    if (!road || edge.path.length < 2) continue;
+    const level = road.tomtom ? road.level : levelOf(road.kph, edge.normalKph);
+    if (level === 'slow' || level === 'heavy') found.push({ level, path: edge.path });
   }
   return found;
 }

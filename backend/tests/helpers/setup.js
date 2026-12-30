@@ -33,6 +33,8 @@ export async function setup({ overrides = {}, rateLimits } = {}) {
   redis.pathname = '/1';
   Object.assign(process.env, {
     NODE_ENV: 'test',
+    DRIVER_APP_OPEN: 'false', // whatever the developer's .env says
+    TOMTOM_API_KEY: '',
     DATABASE_URL: base.href,
     REDIS_URL: redis.href,
     TRUST_PROXY: 'loopback', // the test client plays the reverse proxy to vary its address

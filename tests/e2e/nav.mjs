@@ -24,13 +24,9 @@ async function api(method, path, body) {
 
 const origin = { latitude: 22.3, longitude: 73.17 };
 const destination = { latitude: 22.32, longitude: 73.19 };
-const trip = () => api('POST', '/trips', { origin, destination, vehicle: { type: 'ambulance' } });
+const trip = () => api('POST', '/trips', { origin, destination });
 const km = (route) => `${route.distanceKm} km ${route.durationSeconds} s`;
 
-for (const type of ['car', 'two_wheeler', 'truck']) {
-  const route = await api('POST', '/route', { origin, destination, vehicle: { type } });
-  check(`route for ${type}`, route.geometry.length > 2 && route.steps.length > 1, km(route));
-}
 
 const hospitals = await api('GET', `/hospitals?latitude=${origin.latitude}&longitude=${origin.longitude}&limit=5`);
 check('nearby hospitals', hospitals.length === 5, hospitals[0]?.name);

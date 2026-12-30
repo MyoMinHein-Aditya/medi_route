@@ -1,23 +1,23 @@
 # API (`/v1/nav`)
 
-For companies. Every request carries `X-API-Key`; create one with `node scripts/createApiKey.js "Name"`
+For companies. Every request carries `X-API-Key` (with `DRIVER_APP_OPEN=true` a request without one is treated as
+the website); create one with `node scripts/createApiKey.js "Name"`
 (in Docker: `docker compose --profile app exec backend node scripts/createApiKey.js "Name"`). Limit:
 6000 requests per minute per key. A company sees only its own trips; road reports are shared by all.
 
-Vehicle: `{ "type": "car"|"two_wheeler"|"ambulance"|"truck"|"bus", "height", "width", "length", "weight" }`
-(metres and tonnes, all but `type` optional). Trucks, buses and anything over 2.2 m high or wide, 6 m long
-or 3.5 t are routed as heavy vehicles.
+The service routes ambulances only; requests carry no vehicle.
 
 | Method and path | Body | Returns |
 |---|---|---|
 | `GET /hospitals?latitude&longitude&q&limit` | | hospitals, nearest first: `name`, `address`, `latitude`, `longitude`, `distanceKm` (straight line) |
-| `POST /route` | `origin`, `destination`, `vehicle` | one route |
+| `POST /route` | `origin`, `destination` | one route |
 | `POST /trips` | same | `201`: `tripId`, `route`, `offer`, `traffic` |
 | `GET /trips/:id` | | the trip |
-| `POST /trips/:id/positions` | `latitude`, `longitude`, `accuracy?` (m), `speedKph?` | the trip plus `offRoute`, `changed` |
+| `POST /trips/:id/positions` | `latitude`, `longitude`, `accuracy?` (m), `speedKph?`, `simulated?` (a test drive: never learned as traffic) | the trip plus `offRoute`, `changed`, `routingUnavailable` |
 | `POST /trips/:id/accept` | `offerId` | the trip with the offered route |
 | `POST /trips/:id/end` | | `status: "ended"` |
 | `GET /traffic?south&north&west&east` | | roads with a live speed: `path`, `kph`, `level` (`free`, `slow`, `heavy`), `simulated` |
+| `GET /traffic-tiles/:z/:x/:y` | | 512 px PNG of TomTom traffic for the website's map; `503` without a key or over the monthly cap |
 | `POST /reports` | `latitude`, `longitude`, `type` (`road_blocked`, `accident`, `flooded`), `minutes?` (default 60) | `201`: report |
 | `GET /reports?south&north&west&east` | | active reports |
 | `DELETE /reports/:id` | | withdraws your own report |
@@ -33,12 +33,22 @@ Rerouting, decided on each position:
 - At each re-check `route.durationSeconds` is updated to the whole route at the current speeds, so the arrival
   time follows the traffic.
 
-Traffic comes only from vehicles using this API: a road gets a live speed once `TRAFFIC_MIN_VEHICLES` (2)
-different trips reported it in the last 10 minutes. Elsewhere normal road speeds apply.
+Traffic: with a TomTom key, speeds are looked up along a route before it is returned or offered
+(`traffic.tomtomRoadSegments`). A road that `TRAFFIC_MIN_VEHICLES` (2) different trips reported in the last 10
+minutes uses their speed instead (`liveRoadSegments`). Elsewhere normal road speeds apply.
 `traffic.simulatedRoadSegments` counts roads whose speed includes made-up data from the simulator; show it as such.
+`GET /traffic` returns only the ambulances' own speeds.
 
 Success is `{ "data": ... }`. Errors are `{ "success": false, "error": { "code", "message", "details" }, "requestId" }`:
 `VALIDATION_ERROR` (400), `UNAUTHENTICATED` (401), `NOT_FOUND` (404), `CONFLICT` (409), `NO_ROUTE` (422),
 `RATE_LIMITED` (429), `HOSPITALS_UNAVAILABLE`, `ROUTING_UNAVAILABLE` (503).
 
 `GET /health/live` and `GET /health/ready` (no key) report PostgreSQL, Redis and the routing server.
+
+### Traffic on the route, and rerouting on demand
+
+Every `route` carries `congestion`: `[{ level: "slow" | "heavy", path: [[lat, lng], …] }]`, the stretches of the
+route that are slow now. The rest is free or has no traffic data.
+
+`POST /v1/nav/trips/:id/reroute` with `{ latitude, longitude }` recalculates the best route from there, replaces the
+trip's route, drops any pending offer and returns the trip.

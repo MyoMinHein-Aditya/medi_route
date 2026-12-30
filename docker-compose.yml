@@ -42,6 +42,8 @@ services:
       TRAFFIC_TAR_PATH: /traffic/traffic.tar
       HOSPITALS_PATH: /traffic/hospitals.geojsonseq
       TRAFFIC_MIN_VEHICLES: ${TRAFFIC_MIN_VEHICLES:-2}
+      DRIVER_APP_OPEN: ${DRIVER_APP_OPEN:-true}
+      TOMTOM_API_KEY: ${TOMTOM_API_KEY:-}
     volumes: ["./routing-data/valhalla:/traffic"]
     # Valhalla creates traffic.tar as root, group-writable; the backend writes live speeds into it.
     group_add: ["0"]

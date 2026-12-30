@@ -9,7 +9,11 @@ import { securityHeaders } from './middlewares/securityHeaders.js';
 import { healthRoutes } from './routes/health.js';
 import { navigationRoutes } from './routes/navigation.js';
 
-export function createApp({ rateLimits, trustProxy = env.TRUST_PROXY ?? false } = {}) {
+export function createApp({
+  rateLimits,
+  trustProxy = env.TRUST_PROXY ?? false,
+  openDriverApp = env.DRIVER_APP_OPEN === 'true',
+} = {}) {
   const limits = { ...RATE_LIMITS, ...rateLimits };
   const app = express();
   app.disable('x-powered-by');
@@ -19,7 +23,7 @@ export function createApp({ rateLimits, trustProxy = env.TRUST_PROXY ?? false } 
 
   app.use(requestId, requestLogger, securityHeaders);
   app.use('/health', healthRoutes());
-  app.use('/v1/nav', navigationRoutes(limits));
+  app.use('/v1/nav', navigationRoutes(limits, { openDriverApp }));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

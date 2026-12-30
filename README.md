@@ -4,11 +4,10 @@
 
 <h1 align="center">MediRoute</h1>
 
-<p align="center">The fastest road to the hospital for this vehicle, re-checked while you drive.</p>
+<p align="center">The fastest road to the hospital for an ambulance, re-checked while you drive.</p>
 
-MediRoute is dynamic routing for drivers heading to a hospital. It routes by vehicle size, learns traffic from the
-vehicles that use it, goes around reported blocks and offers a better way when there is one. Companies use it
-through an API. The included driver app is a working example of what they can build with it.
+MediRoute is dynamic routing for ambulances. It uses real traffic (TomTom, and the ambulances on the service), goes around reported blocks and offers a better way when there is one. Companies use it
+through an API. The included driver website, which needs no key, is a working example of what they can build with it.
 
 > [!IMPORTANT]
 > A prototype. It does not know whether a hospital can take a patient or treat a condition: call ahead. It must
@@ -16,13 +15,18 @@ through an API. The included driver app is a working example of what they can bu
 
 ## What the driver gets
 
-- Hospital search, nearest first.
-- Turn-by-turn route from the device's GPS, with distance left, arrival time and speed.
-- A map that turns to face the direction of travel. Touch it to get north up; the recentre button turns it back.
-- Live traffic drawn on the roads in green, orange and red.
-- A new route after a wrong turn, and an offer when a faster or unblocked way appears.
+- A full-screen map; the hospital list opens only while you are choosing.
+- Turn-by-turn route from the device's GPS, with distance left and arrival time.
+- A marker that moves smoothly on the road, on a map that turns to the direction of travel. Touch the map to look
+  around; the recentre button follows again.
+- The route is coloured by traffic: blue where it flows, yellow where it is slow, red where it is jammed.
+- A **Reroute** button that recalculates the best route from where you are.
+- A new route after a wrong turn, an offer when a faster or unblocked way appears, and the old route shown
+  briefly after a change.
+- **Change** to pick another hospital during a trip.
 - One-tap reports for a blocked road, an accident or flooding.
-- A screen that stays on while GPS runs.
+- On a device without precise location (most laptops), a **test drive** that moves along the route. It is labelled
+  simulated and never counts as traffic.
 
 Directions are shown on screen only; there is no voice.
 
@@ -39,17 +43,21 @@ The app sends its position while a trip is active, and the server decides:
 
 At each 30-second check the arrival time is updated to the current speeds.
 
-**Traffic comes only from vehicles using MediRoute.** A road gets a live speed once two different trips have
-reported it in the last 10 minutes. Elsewhere normal road speeds apply, so traffic stays weak until many vehicles
-are on the service.
+### Traffic
 
-**Vehicles:** car, two-wheeler, ambulance, truck and bus, with optional height, width, length and weight. Trucks,
-buses and anything over 2.2 m high or wide, 6 m long or 3.5 t are routed as heavy vehicles. An ambulance is routed
-by ordinary traffic rules.
+With a TomTom key, the speeds on the roads of a route are looked up before the route is used and at each re-check,
+so routes and arrival times follow real traffic. Where enough ambulances have driven a road (two different trips in
+10 minutes), their speed is used instead. Elsewhere normal road speeds apply.
+
+### Which roads
+
+Routes follow connected roads from OpenStreetMap and obey one-way and turn rules. Private and destination-only
+roads are used only to start or end there, never to cut through, and farm tracks are avoided. This is only as good
+as the map: a private lane that nobody has marked as private looks like any other road.
 
 ## Using the API
 
-Every request carries a company's key in `X-API-Key`. The API starts a trip, takes positions, offers and accepts
+A company sends its key in `X-API-Key` with every request. The API starts a trip, takes positions, offers and accepts
 routes, lists hospitals and live traffic, and records road reports.
 
 ```powershell
@@ -75,7 +83,8 @@ All of it is free software, with map and hospital data from OpenStreetMap (ODbL)
 You need Docker Desktop. Node.js 22 or later is needed only for development.
 
 1. Copy `.env.example` to `.env` and fill in `POSTGRES_PASSWORD` and `REDIS_PASSWORD`. To run the backend or the
-   tests outside Docker, put the same values inside `DATABASE_URL` and `REDIS_URL`.
+   tests outside Docker, put the same values inside `DATABASE_URL` and `REDIS_URL`. For TomTom traffic, also set
+   `TOMTOM_API_KEY` to a free key from <https://developer.tomtom.com>.
 2. Build the map data and hospital list (downloads about 226 MB):
 
 ```powershell
@@ -88,13 +97,12 @@ You need Docker Desktop. Node.js 22 or later is needed only for development.
 docker compose --profile app up -d --build
 ```
 
-4. Create a key for a company. It is printed once:
+4. Open <http://localhost:8080>, press **Start GPS** and pick a hospital.
+5. For a company using the API, create a key. It is printed once:
 
 ```powershell
 docker compose --profile app exec backend node scripts/createApiKey.js "My company"
 ```
-
-5. Open <http://localhost:8080>, enter the key, press **Start GPS** and pick a hospital.
 
 To stop:
 
@@ -127,8 +135,8 @@ Phones allow GPS only over https. A tunnel gives an https address for port 8080:
 ngrok http 8080
 ```
 
-Anyone with that address can reach the app, which still asks for a key. Close the tunnel afterwards, and keep the
-app in front with the screen on.
+Anyone with that address can use the app and the API without a key, so close the tunnel afterwards. Keep the app
+in front with the screen on.
 
 ## Development
 
@@ -154,13 +162,14 @@ docker compose --profile app restart frontend
 
 ## Limitations
 
-- Traffic is weak until many vehicles report; one vehicle alone changes nothing.
 - False positions or reports from one company affect everyone.
-- Indian map data often lacks road size limits, so large vehicles may be sent where they do not fit.
-- "Safest" means avoiding reported blocks and roads the map says the vehicle does not fit. No accident history is
-  used.
 - The hospital list is whatever OpenStreetMap calls a hospital, including eye, children's and ENT hospitals.
-- The driver app keeps the company key on the device.
+- The website needs no key, so anyone who can reach it can plan routes and report blocks. Set
+  `DRIVER_APP_OPEN=false` to require a company key everywhere (the website then stops working).
+- TomTom's free allowance is limited: routes ask for up to `TOMTOM_MONTHLY_SEGMENT_LIMIT` (19,000) road speeds
+  and the map for `TOMTOM_MONTHLY_TILE_LIMIT` (190,000) tiles a month, then both stop. A long trip with re-checks
+  uses a few hundred road speeds an hour. Check TomTom's terms before commercial use.
+- Traffic is looked up along the next 12 km of a route and the route being offered, not every possible road.
 - The public OpenStreetMap tile servers are not meant for a commercial product: host tiles before real use.
 - Testing with real GPS on a moving phone is still to be done.
 

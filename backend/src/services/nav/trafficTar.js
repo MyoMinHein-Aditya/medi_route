@@ -19,7 +19,7 @@ export function openTrafficTar(path) {
   const tiles = new Map();
   const tar = Buffer.alloc(512);
   const header = Buffer.alloc(HEADER);
-  for (let at = 0; readSync(fd, tar, 0, 512, at) === 512 && tar[0]; ) {
+  for (let at = 0; readSync(fd, tar, 0, 512, at) === 512 && tar[0];) {
     const name = tar.toString('utf8', 0, 100).replace(/\0.*$/s, '');
     const size = Number.parseInt(tar.toString('utf8', 124, 136), 8);
     if (name.endsWith('.gph')) {

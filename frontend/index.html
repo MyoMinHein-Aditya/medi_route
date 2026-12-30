@@ -22,6 +22,7 @@
       <p class="drv-credit">
         <a href="https://leafletjs.com">Leaflet</a> | &copy;
         <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors
+        <span id="tomtom-credit" class="hidden">| Traffic &copy; TomTom</span>
       </p>
 
       <div class="drv-overlay">
@@ -43,15 +44,12 @@
               ><span id="net-icon"></span><span id="net-state" class="drv-label">Online</span></span
             >
           </div>
-          <div class="drv-mission">
-            <button id="btn-vehicle" type="button" class="drv-pill">
-              <i data-lucide="truck" aria-hidden="true"></i><span id="vehicle-name"></span>
-            </button>
-            <button id="btn-key" type="button" class="drv-round" aria-label="Access key">
-              <i data-lucide="key-round" aria-hidden="true"></i>
-            </button>
-          </div>
         </header>
+
+        <div id="warning" class="drv-card drv-alert hidden" role="alert">
+          <span id="warning-text"></span>
+          <button id="btn-simulate" type="button" class="hidden">Test drive (simulated)</button>
+        </div>
 
         <section id="finder" class="drv-card drv-turn drv-finder" aria-label="Choose a hospital">
           <label class="drv-search">
@@ -61,6 +59,9 @@
           </label>
           <p id="finder-note" class="drv-note" role="status"></p>
           <ul id="hospitals" class="drv-list"></ul>
+          <p class="drv-note drv-safety">
+            Never delay emergency stabilization for this software. Call the hospital ahead.
+          </p>
         </section>
 
         <section id="guide" class="drv-card drv-turn hidden" aria-label="Next instruction">
@@ -71,7 +72,6 @@
               <button id="offer-keep" type="button">Keep current</button>
             </div>
           </div>
-          <div id="warning" class="drv-alert hidden" role="alert"></div>
           <div class="drv-turn-row">
             <span id="turn-icon" class="drv-turn-icon"></span>
             <div class="min-w-0">
@@ -84,6 +84,7 @@
           </div>
           <div class="drv-dest">
             <p class="drv-dest-name" id="destination-name"></p>
+            <button id="btn-change" type="button" class="drv-change">Change</button>
             <p class="drv-figures"><span id="nav-distance"></span><span id="nav-eta"></span></p>
             <p id="traffic-note" class="drv-note"></p>
           </div>
@@ -101,16 +102,14 @@
           <button id="btn-zoom-out" type="button" class="drv-round" aria-label="Zoom out">
             <i data-lucide="minus"></i>
           </button>
+          <button id="btn-reroute" type="button" class="drv-reroute hidden">Reroute</button>
           <button id="btn-follow" type="button" class="drv-round" aria-label="Recentre on vehicle">
             <i data-lucide="navigation"></i>
           </button>
         </div>
 
         <footer class="drv-bottom">
-          <div class="drv-card drv-live">
-            <p><span>Speed (GPS)</span><strong id="nav-speed">—</strong></p>
-            <p><span>Arrival in</span><strong id="arrival-in">—</strong></p>
-          </div>
+          <p id="nav-speed" class="drv-card drv-speed hidden" aria-label="Speed from GPS"></p>
           <div class="drv-actions">
             <div class="drv-card drv-bar">
               <button id="btn-gps" type="button">
@@ -125,52 +124,9 @@
               </button>
             </div>
           </div>
-          <p class="drv-safety">
-            Never delay emergency stabilization for this software. Call the hospital ahead.
-          </p>
         </footer>
       </div>
     </main>
-
-    <dialog id="key-dialog" class="drv-dialog">
-      <form id="key-form">
-        <h2>Access key</h2>
-        <p>Enter the key your company gave you.</p>
-        <p id="key-error" class="drv-red" role="alert"></p>
-        <label>Key <input id="key-input" type="password" required autocomplete="off" /></label>
-        <div><button type="submit" class="drv-primary">Continue</button></div>
-      </form>
-    </dialog>
-
-    <dialog id="vehicle-dialog" class="drv-dialog">
-      <form id="vehicle-form" method="dialog">
-        <h2>Your vehicle</h2>
-        <label
-          >Type
-          <select name="type">
-            <option value="ambulance">Ambulance</option>
-            <option value="car">Car</option>
-            <option value="two_wheeler">Two-wheeler</option>
-            <option value="truck">Truck</option>
-            <option value="bus">Bus</option>
-          </select></label
-        >
-        <p class="drv-note">
-          Sizes are optional. Large vehicles are kept off roads they cannot use.
-        </p>
-        <label
-          >Height (m) <input name="height" type="number" min="0.1" max="10" step="0.1"
-        /></label>
-        <label>Width (m) <input name="width" type="number" min="0.1" max="10" step="0.1" /></label>
-        <label
-          >Length (m) <input name="length" type="number" min="0.1" max="50" step="0.1"
-        /></label>
-        <label
-          >Weight (t) <input name="weight" type="number" min="0.1" max="100" step="0.1"
-        /></label>
-        <div><button type="submit" class="drv-primary">Save</button></div>
-      </form>
-    </dialog>
 
     <dialog id="report-dialog" class="drv-dialog">
       <form method="dialog">

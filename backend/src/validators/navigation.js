@@ -2,16 +2,8 @@ import { z } from 'zod';
 import { idParams, latitude, longitude } from './common.js';
 
 const point = z.strictObject({ latitude, longitude });
-const size = (max) => z.number().positive().max(max).optional();
-const vehicle = z.strictObject({
-  type: z.enum(['car', 'two_wheeler', 'ambulance', 'truck', 'bus']),
-  height: size(10),
-  width: size(10),
-  length: size(50),
-  weight: size(100), // tonnes
-});
 
-export const route = { body: z.strictObject({ origin: point, destination: point, vehicle }) };
+export const route = { body: z.strictObject({ origin: point, destination: point }) };
 export const byId = { params: idParams };
 export const position = {
   params: idParams,
@@ -20,8 +12,10 @@ export const position = {
     longitude,
     accuracy: z.number().min(0).max(100_000).optional(),
     speedKph: z.number().min(0).max(300).optional(),
+    simulated: z.boolean().optional(), // a test drive, not a real GPS
   }),
 };
+export const reroute = { params: idParams, body: point };
 export const accept = { params: idParams, body: z.strictObject({ offerId: z.guid() }) };
 export const report = {
   body: z.strictObject({
@@ -39,6 +33,12 @@ export const hospitals = {
     q: z.string().trim().max(80).optional(),
     limit: z.coerce.number().int().min(1).max(50).default(20),
   }),
+};
+const index = z.coerce.number().int().min(0);
+export const tile = {
+  params: z
+    .object({ z: index.max(21), x: index, y: index })
+    .refine((t) => t.x < 2 ** t.z && t.y < 2 ** t.z, 'No such tile.'),
 };
 export const reportArea = {
   query: z.strictObject({ south: degree(90), north: degree(90), west: degree(180), east: degree(180) }),

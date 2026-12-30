@@ -10,7 +10,9 @@ export async function addSample(edgeIds, tripId, { kph, simulated }, now = Date.
   if (!edgeIds.length) return;
   const multi = getRedis().multi();
   for (const edgeId of edgeIds) {
-    multi.hset(keyFor(edgeId), tripId, `${kph}:${now}:${simulated ? 1 : 0}`).expire(keyFor(edgeId), SAMPLE_TTL_SECONDS);
+    multi
+      .hset(keyFor(edgeId), tripId, `${kph}:${now}:${simulated ? 1 : 0}`)
+      .expire(keyFor(edgeId), SAMPLE_TTL_SECONDS);
   }
   multi.sadd(INDEX, ...edgeIds);
   await multi.exec();
@@ -43,3 +45,24 @@ export async function getSamples(edgeId, now = Date.now()) {
 export const removeSample = (edgeId, tripId) => getRedis().hdel(keyFor(edgeId), tripId);
 export const sampledEdges = () => getRedis().smembers(INDEX);
 export const forgetEdge = (edgeId) => getRedis().srem(INDEX, edgeId);
+
+const tomtomKey = (edgeId) => `nav:tomtom:${edgeId}`;
+
+export async function setTomTom(edgeIds, { kph, level }) {
+  if (!edgeIds.length) return;
+  const multi = getRedis().multi();
+  for (const edgeId of edgeIds) multi.set(tomtomKey(edgeId), `${kph}:${level}`, 'EX', SAMPLE_TTL_SECONDS);
+  multi.sadd(INDEX, ...edgeIds);
+  await multi.exec();
+}
+
+export async function getTomTom(edgeId) {
+  const value = await getRedis().get(tomtomKey(edgeId));
+  if (value === null) return null;
+  const [kph, level] = value.split(':');
+  return { kph: Number(kph), level };
+}
+
+/** True for the first caller in each period, so one place is not asked about over and over. */
+export const claimPlace = async (place, seconds) =>
+  (await getRedis().set(`nav:asked:${place}`, '1', 'EX', seconds, 'NX')) === 'OK';

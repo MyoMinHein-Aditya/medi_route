@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import * as navigation from '../../repositories/postgres/navigation.js';
 import { conflict, notFound } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
-import { costingFor } from './costing.js';
+import { AMBULANCE } from './costing.js';
 import { lineMetres, metres, nearestOnLine, viaPoints } from './geo.js';
 import { BLOCK_NEAR_M, OFF_ROUTE_FIXES, OFF_ROUTE_M, RECHECK_MS, offerReason } from './rerouteRule.js';
+import * as tomtom from './tomtomSpeeds.js';
 import * as traffic from './trafficService.js';
 import * as router from './valhallaClient.js';
 
@@ -15,6 +16,7 @@ const SAMPLE_MAX_S = 60;
 const SAMPLE_MAX_KPH = 150;
 const ENDPOINT_M = 150; // standing at the pickup or hospital is not congestion
 const SAME_ROAD_M = 20;
+const AT_END_M = 60;
 
 function areaAround(...points) {
   const lats = points.map((p) => p.latitude);
@@ -28,46 +30,73 @@ function areaAround(...points) {
 }
 
 const trafficNote = () => {
-  const { enabled, liveRoadSegments, simulatedRoadSegments } = traffic.status();
+  const { enabled, liveRoadSegments, simulatedRoadSegments, tomtomRoadSegments } = traffic.status();
   return {
     liveTraffic: enabled,
     liveRoadSegments,
     simulatedRoadSegments,
-    note: 'Roads without recent vehicle data use normal road speeds.',
+    tomtomRoadSegments,
+    note: 'Roads without recent traffic data use normal road speeds.',
   };
 };
 
 /** Fastest route that avoids reported blocks; if none exists, says that the blocks were ignored. */
-async function bestRoute(from, to, costing, blocks) {
+async function fastest(from, to, reported) {
+  // A block where the ambulance stands, or at the hospital's door, cannot be driven round: avoiding it
+  // would leave no route at all, and then every other block would be ignored with it.
+  const blocks = reported.filter((block) => metres(block, from) > AT_END_M && metres(block, to) > AT_END_M);
   try {
-    return { ...(await router.route([from, to], costing, { avoid: blocks })), blocksIgnored: false };
+    return { ...(await router.route([from, to], AMBULANCE, { avoid: blocks })), blocksIgnored: false };
   } catch (error) {
     if (error.code !== 'NO_ROUTE' || !blocks.length) throw error;
-    return { ...(await router.route([from, to], costing)), blocksIgnored: true };
+    return { ...(await router.route([from, to], AMBULANCE)), blocksIgnored: true };
   }
 }
 
-export async function planRoute({ origin, destination, vehicle }) {
+/** The fastest route once the traffic on the roads it wants to use has been looked up. */
+async function bestRoute(from, to, blocks) {
+  const first = await fastest(from, to, blocks);
+  await tomtom.refresh(first.geometry);
+  let best = await fastest(from, to, blocks);
+  if (String(best.geometry) !== String(first.geometry)) {
+    // The traffic moved it to other roads: look those up too before trusting it.
+    await tomtom.refresh(best.geometry);
+    best = await fastest(from, to, blocks);
+  }
+  return best;
+}
+
+async function findRoute(origin, destination) {
   const blocks = await navigation.listActiveReports(areaAround(origin, destination));
-  const route = await bestRoute(origin, destination, costingFor(vehicle), blocks);
+  return bestRoute(origin, destination, blocks);
+}
+
+export async function planRoute({ origin, destination }) {
+  const route = await coloured(await findRoute(origin, destination));
   return { ...route, traffic: trafficNote() };
 }
 
-const present = (trip, state = trip.state) => ({
+/** A route with its slow stretches, as traffic is now. */
+async function coloured(route) {
+  const busy = traffic.status();
+  const any = busy.liveRoadSegments + busy.tomtomRoadSegments > 0;
+  const edges = any ? await router.matchShape(route.geometry) : [];
+  return { ...route, congestion: await traffic.congestion(edges) };
+}
+
+const present = async (trip, state = trip.state) => ({
   tripId: trip.id,
   status: trip.status,
-  vehicle: trip.vehicle,
   destination: trip.destination,
-  route: state.route,
+  route: await coloured(state.route),
   offer: state.offer,
   traffic: trafficNote(),
 });
 
-export async function startTrip(clientId, { origin, destination, vehicle }) {
-  const route = await planRoute({ origin, destination, vehicle });
-  delete route.traffic;
+export async function startTrip(clientId, { origin, destination }) {
+  const route = await findRoute(origin, destination);
   const state = { route, offer: null, offRouteFixes: 0, checkedAt: Date.now(), last: null };
-  return present(await navigation.insertTrip({ clientId, origin, destination, vehicle, state }));
+  return present(await navigation.insertTrip({ clientId, origin, destination, state }));
 }
 
 async function ownTrip(clientId, tripId) {
@@ -87,7 +116,8 @@ async function learnSpeed(trip, last, position, simulated) {
   const kph = position.speedKph ?? (moved / seconds) * 3.6;
   if (kph > SAMPLE_MAX_KPH) return [];
   // Too little movement to match a road: a stopped vehicle is still on the one it was last on.
-  const segments = moved > 10 ? await router.matchEdges(last, position) : (last.edges ?? []).map((id) => ({ id }));
+  const segments =
+    moved > 10 ? await router.matchEdges(last, position) : (last.edges ?? []).map((id) => ({ id }));
   try {
     await traffic.recordSpeed(segments, trip.id, { kph: Math.max(kph, 2), simulated });
   } catch (error) {
@@ -102,7 +132,7 @@ export async function addPosition({ id: clientId, simulated }, tripId, input) {
   const now = Date.now();
   const state = { ...trip.state };
   const accuracy = input.accuracy ?? 0;
-  if (accuracy > MAX_ACCURACY_M) return { ...present(trip), ignored: 'accuracy', changed: false };
+  if (accuracy > MAX_ACCURACY_M) return { ...(await present(trip)), ignored: 'accuracy', changed: false };
 
   const position = { ...input, at: now };
   const line = state.route.geometry;
@@ -113,51 +143,79 @@ export async function addPosition({ id: clientId, simulated }, tripId, input) {
     latitude: position.latitude,
     longitude: position.longitude,
     at: now,
-    edges: await learnSpeed(trip, state.last, position, simulated),
+    // A simulated drive must never be learned as traffic.
+    edges: input.simulated ? [] : await learnSpeed(trip, state.last, position, simulated),
   };
 
-  const costing = costingFor(trip.vehicle);
   const blocks = await navigation.listActiveReports(areaAround(position, trip.destination));
   const remaining = [[position.latitude, position.longitude], ...line.slice(nearest.segment + 1)];
-  const blockedAhead =
-    !state.route.blocksIgnored && blocks.some((b) => nearestOnLine(b, remaining).distance < BLOCK_NEAR_M);
+  const blockedAhead = blocks.some(
+    (b) => metres(b, position) > AT_END_M && nearestOnLine(b, remaining).distance < BLOCK_NEAR_M,
+  );
   let changed = false;
+  let routingUnavailable = false;
 
-  if (state.offRouteFixes >= OFF_ROUTE_FIXES) {
-    // The old route no longer applies, so there is nothing for the driver to choose between.
-    state.route = await bestRoute(position, trip.destination, costing, blocks);
-    Object.assign(state, { offer: null, offRouteFixes: 0, checkedAt: now });
-    changed = true;
-  } else if (!offRoute && (now - state.checkedAt >= RECHECK_MS || (blockedAhead && !state.offer))) {
-    state.checkedAt = now;
-    const best = await bestRoute(position, trip.destination, costing, blocks);
-    let currentSeconds = null;
-    try {
-      const current = await router.route([position, trip.destination], costing, { via: viaPoints(remaining) });
-      currentSeconds = current.durationSeconds;
-    } catch (error) {
-      if (error.code !== 'NO_ROUTE') throw error;
+  try {
+    if (state.offRouteFixes >= OFF_ROUTE_FIXES) {
+      // The old route no longer applies, so there is nothing for the driver to choose between.
+      state.route = await bestRoute(position, trip.destination, blocks);
+      Object.assign(state, { offer: null, offRouteFixes: 0, checkedAt: now });
+      changed = true;
+    } else if (!offRoute && (now - state.checkedAt >= RECHECK_MS || (blockedAhead && !state.offer && !state.route.blocksIgnored))) {
+      state.checkedAt = now;
+      await tomtom.refresh(remaining);
+      const best = await bestRoute(position, trip.destination, blocks);
+      let currentSeconds = null;
+      try {
+        const current = await router.route([position, trip.destination], AMBULANCE, {
+          via: viaPoints(remaining),
+        });
+        currentSeconds = current.durationSeconds;
+      } catch (error) {
+        if (error.code !== 'NO_ROUTE') throw error;
+      }
+      // Keep the arrival time honest: `durationSeconds` is the whole route at the speeds seen now.
+      const share = lineMetres(remaining) / lineMetres(line);
+      if (currentSeconds !== null && share > 0.05) {
+        state.route = { ...state.route, durationSeconds: Math.round(currentSeconds / Math.min(1, share)) };
+      }
+      const reason = offerReason({
+      currentSeconds,
+      bestSeconds: best.durationSeconds,
+      blockedAhead: blockedAhead && !best.blocksIgnored, // only if there is a way round
+    });
+      // A report on a neighbouring road can leave the best route unchanged: nothing to offer then.
+      const same = best.geometry.every(
+        ([lat, lng]) => nearestOnLine({ latitude: lat, longitude: lng }, remaining).distance < SAME_ROAD_M,
+      );
+      state.offer =
+        reason && !same
+          ? {
+              offerId: randomUUID(),
+              reason,
+              savingSeconds: currentSeconds === null ? null : currentSeconds - best.durationSeconds,
+              route: best,
+            }
+          : null;
     }
-    // Keep the arrival time honest: `durationSeconds` is the whole route at the speeds seen now.
-    const share = lineMetres(remaining) / lineMetres(line);
-    if (currentSeconds !== null && share > 0.05) {
-      state.route = { ...state.route, durationSeconds: Math.round(currentSeconds / Math.min(1, share)) };
-    }
-    const reason = offerReason({ currentSeconds, bestSeconds: best.durationSeconds, blockedAhead });
-    // A report on a neighbouring road can leave the best route unchanged: nothing to offer then.
-    const same = best.geometry.every(([lat, lng]) => nearestOnLine({ latitude: lat, longitude: lng }, remaining).distance < SAME_ROAD_M);
-    state.offer = reason && !same
-      ? {
-          offerId: randomUUID(),
-          reason,
-          savingSeconds: currentSeconds === null ? null : currentSeconds - best.durationSeconds,
-          route: best,
-        }
-      : null;
+  } catch (error) {
+    // The driver keeps the route they have until the router answers again.
+    if (error.code !== 'ROUTING_UNAVAILABLE') throw error;
+    routingUnavailable = true;
   }
 
   await navigation.updateTrip(trip.id, { state });
-  return { ...present(trip, state), offRoute, changed };
+  return { ...(await present(trip, state)), offRoute, changed, routingUnavailable };
+}
+
+/** The driver asked: the best route from where they are now, whatever the re-check rules say. */
+export async function reroute(clientId, tripId, position) {
+  const trip = await ownTrip(clientId, tripId);
+  if (trip.status !== 'active') throw conflict('This trip has ended.');
+  const route = await findRoute(position, trip.destination);
+  const state = { ...trip.state, route, offer: null, offRouteFixes: 0, checkedAt: Date.now() };
+  await navigation.updateTrip(trip.id, { state });
+  return present(trip, state);
 }
 
 export async function acceptOffer(clientId, tripId, offerId) {

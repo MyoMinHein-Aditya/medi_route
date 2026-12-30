@@ -11,6 +11,16 @@ export async function insertClient({ name, keyHash, simulated = false }, db = po
   );
 }
 
+/** The one client that stands for the website. Its hash is no SHA-256, so no key can match it. */
+let driverApp = null; // the row never changes, and every request from the website needs it
+
+export async function driverAppClient(db = pool) {
+  if (driverApp) return driverApp;
+  await db.query("INSERT INTO nav_clients (name, key_hash) VALUES ('Driver app', 'driver-app') ON CONFLICT DO NOTHING");
+  driverApp = await findClientByKeyHash('driver-app', db);
+  return driverApp;
+}
+
 export async function findClientByKeyHash(keyHash, db = pool) {
   return one(await db.query('SELECT id, name, simulated FROM nav_clients WHERE key_hash = $1 AND active', [keyHash]));
 }
@@ -18,9 +28,9 @@ export async function findClientByKeyHash(keyHash, db = pool) {
 export async function insertTrip(trip, db = pool) {
   return one(
     await db.query(
-      `INSERT INTO nav_trips (client_id, vehicle, origin, destination, state)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [trip.clientId, trip.vehicle, trip.origin, trip.destination, trip.state],
+      `INSERT INTO nav_trips (client_id, origin, destination, state)
+       VALUES ($1, $2, $3, $4) RETURNING *`,
+      [trip.clientId, trip.origin, trip.destination, trip.state],
     ),
   );
 }

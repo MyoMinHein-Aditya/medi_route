@@ -53,5 +53,8 @@ export async function findHospitals({ latitude, longitude, q, limit }) {
     .map((h) => ({ hospital: h, away: metres({ latitude, longitude }, h) }))
     .sort((a, b) => a.away - b.away)
     .slice(0, limit)
-    .map(({ hospital: { search: _search, ...h }, away }) => ({ ...h, distanceKm: Math.round(away / 100) / 10 }));
+    .map(({ hospital: { search: _search, ...h }, away }) => ({
+      ...h,
+      distanceKm: Math.round(away / 100) / 10,
+    }));
 }

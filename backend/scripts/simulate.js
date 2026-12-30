@@ -33,7 +33,11 @@ const point = (text) => {
 };
 
 const key = newKey();
-const client = await navigation.insertClient({ name: 'Traffic simulator (SIMULATED)', keyHash: hashKey(key), simulated: true });
+const client = await navigation.insertClient({
+  name: 'Traffic simulator (SIMULATED)',
+  keyHash: hashKey(key),
+  simulated: true,
+});
 
 async function api(path, body) {
   const response = await fetch(`${values.url}/v1/nav${path}`, {
@@ -49,11 +53,12 @@ async function api(path, body) {
 /** The road to slow down: ahead of the latest real driver, or along the route between --from and --to. */
 async function target() {
   if (values.from && values.to) {
-    const route = await api('/route', { origin: point(values.from), destination: point(values.to), vehicle: { type: 'car' } });
+    const route = await api('/route', { origin: point(values.from), destination: point(values.to) });
     return route.geometry;
   }
   const trip = await navigation.findLatestRealTrip();
-  if (!trip) throw new Error('No active trip in the last 10 minutes. Start one in the app, or pass --from and --to.');
+  if (!trip)
+    throw new Error('No active trip in the last 10 minutes. Start one in the app, or pass --from and --to.');
   const line = trip.state.route.geometry;
   const at = trip.state.last ?? trip.origin;
   return [[at.latitude, at.longitude], ...line.slice(nearestOnLine(at, line).segment + 1)];
@@ -72,19 +77,27 @@ try {
     step: STEP_M,
   });
   const [first, last] = [stretch[0], stretch.at(-1)];
-  if (metres(first, last) < 2 * MARGIN_M) throw new Error('That road is too short to jam. Pick a longer trip.');
+  if (metres(first, last) < 2 * MARGIN_M)
+    throw new Error('That road is too short to jam. Pick a longer trip.');
   for (let i = 0; i < VEHICLES; i += 1) {
-    trips.push(await api('/trips', { origin: first, destination: last, vehicle: { type: 'car' } }));
+    trips.push(await api('/trips', { origin: first, destination: last }));
   }
-  console.log(`SIMULATED TRAFFIC: ${VEHICLES} made-up vehicles at ${values.kph} km/h for ${values.minutes} min.`);
-  console.log(`From ${first.latitude},${first.longitude} to ${last.latitude},${last.longitude}. Ctrl+C stops it.`);
+  console.log(
+    `SIMULATED TRAFFIC: ${VEHICLES} made-up vehicles at ${values.kph} km/h for ${values.minutes} min.`,
+  );
+  console.log(
+    `From ${first.latitude},${first.longitude} to ${last.latitude},${last.longitude}. Ctrl+C stops it.`,
+  );
   const until = Date.now() + Number(values.minutes) * 60_000;
   for (let tick = 0; !stopping && Date.now() < until; tick += 1) {
     let segments = 0;
     for (const [i, trip] of trips.entries()) {
       // One step apart, so each road is soon seen by more than one vehicle.
       const position = stretch[Math.max(0, tick - i) % stretch.length];
-      const update = await api(`/trips/${trip.tripId}/positions`, { ...position, speedKph: Number(values.kph) });
+      const update = await api(`/trips/${trip.tripId}/positions`, {
+        ...position,
+        speedKph: Number(values.kph),
+      });
       segments = update.traffic.simulatedRoadSegments;
     }
     if (tick % 5 === 0) console.log(`SIMULATED: ${segments} road segments slowed.`);
@@ -95,7 +108,8 @@ try {
   process.exitCode = 1;
 } finally {
   // Ending a simulated trip removes its speeds at once.
-  for (const trip of trips) await api(`/trips/${trip.tripId}/end`).catch((error) => console.error(error.message));
+  for (const trip of trips)
+    await api(`/trips/${trip.tripId}/end`).catch((error) => console.error(error.message));
   await pool.query('UPDATE nav_clients SET active = false WHERE id = $1', [client.id]);
   await closePostgres();
   console.log('Simulator stopped; its traffic is removed.');

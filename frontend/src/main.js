@@ -2,7 +2,14 @@ import './driver.css';
 import { createApi } from './api.js';
 import { h } from './dom.js';
 import { distanceKm } from './geo.js';
-import { isStale, shouldSend, unavailableReason, usable, watchPosition } from './gps.js';
+import {
+  isStale,
+  shouldSend,
+  simulatePosition,
+  unavailableReason,
+  usable,
+  watchPosition
+} from './gps.js';
 import { drawIcons, setIcon } from './icons.js';
 import { createNavMap } from './navMap.js';
 import { formatMeters, measure, nextManeuver, pointAt, snap } from './navigation.js';
@@ -11,16 +18,12 @@ const ARRIVED_KM = 0.08;
 const KEEP_CURRENT_MS = 2 * 60_000; // after "Keep current", no further faster-route offers for a while
 const REPORTS_EVERY_MS = 30_000;
 const TRAFFIC_EVERY_MS = 10_000;
+const TOMTOM_EVERY_MS = 2 * 60_000; // each refresh uses up part of the free allowance
+const SHOWABLE_ACCURACY_M = 1000; // vaguer than this, a fix says nothing about where the vehicle is
 const HEADING_MPS = 1.5; // slower than this, the phone's own heading is noise
 const LIST_MOVED_KM = 0.5;
+const FORMER_ROUTE_MS = 20_000; // how long the replaced route stays on the map
 const HOME = { latitude: 22.3072, longitude: 73.1812 };
-const VEHICLE_NAMES = {
-  ambulance: 'Ambulance',
-  car: 'Car',
-  two_wheeler: 'Two-wheeler',
-  truck: 'Truck',
-  bus: 'Bus'
-};
 
 const byId = (id) => document.getElementById(id);
 const text = (id, value) => {
@@ -41,15 +44,16 @@ const save = (name, value) => {
 };
 
 const state = {
-  key: saved('key') ?? '',
-  vehicle: saved('vehicle') ?? { type: 'ambulance' },
   hospital: null, // the destination of the trip, or the one waiting for a first GPS fix
   trip: null,
+  changing: false, // picking another hospital during a trip
+  former: null, // {geometry, until}: the route before the last change
   path: null,
   progress: 0,
   next: 1,
   offRoute: false,
   watching: false,
+  gpsError: '', // why there is no position, kept on screen until there is one
   fix: null,
   sent: null,
   online: true,
@@ -58,11 +62,19 @@ const state = {
   reportsAt: 0,
   roads: [],
   roadsAt: 0,
+  tomtomAt: Date.now(),
+  tomtom: false, // whether TomTom's traffic is on the map
   heading: 0,
   listedFrom: null
 };
-const api = createApi(() => state.key);
-const map = createNavMap(byId('nav-map'));
+const api = createApi();
+const map = createNavMap(byId('nav-map'), {
+  onTomTom: (on) => {
+    if (state.tomtom === on) return;
+    state.tomtom = on;
+    render();
+  }
+});
 
 /** Trip calls run one at a time, so a late answer cannot undo a newer one. */
 let queue = Promise.resolve();
@@ -81,14 +93,8 @@ function toast(message, undo) {
   toastTimer = setTimeout(() => show('toast', false), 8000);
 }
 
-function askKey(message = '') {
-  text('key-error', message);
-  if (!byId('key-dialog').open) byId('key-dialog').showModal();
-}
-
-/** Every failure ends here: connection state, a refused key, or a message for the driver. */
+/** Every failure ends here: connection state and a message for the driver. */
 function fail(error) {
-  if (error.status === 401) return askKey('That key was not accepted.');
   state.online = error.status !== 0;
   toast(error.message);
   render();
@@ -106,6 +112,8 @@ function applyTrip(trip) {
     String(previous.geometry[0]) !== String(route.geometry[0]);
   state.trip = trip;
   if (changed) {
+    if (previous)
+      state.former = { geometry: previous.geometry, until: Date.now() + FORMER_ROUTE_MS };
     state.path = measure(route.geometry);
     Object.assign(state, { progress: 0, next: 1, offRoute: false });
     followRoute();
@@ -113,7 +121,14 @@ function applyTrip(trip) {
 }
 
 function clearTrip() {
-  Object.assign(state, { trip: null, path: null, hospital: null, offRoute: false });
+  Object.assign(state, {
+    trip: null,
+    path: null,
+    hospital: null,
+    offRoute: false,
+    former: null,
+    changing: false
+  });
   save('trip', null);
   render();
   loadHospitals();
@@ -130,15 +145,14 @@ function followRoute() {
 }
 
 function startTrip() {
-  const { hospital, fix, vehicle } = state;
+  const { hospital, fix } = state;
   return serial(async () => {
     if (state.trip || state.hospital !== hospital) return;
     text('finder-note', `Finding the way to ${hospital.name}…`);
     try {
       const trip = await api('POST', '/trips', {
         origin: { latitude: fix.latitude, longitude: fix.longitude },
-        destination: { latitude: hospital.latitude, longitude: hospital.longitude },
-        vehicle
+        destination: { latitude: hospital.latitude, longitude: hospital.longitude }
       });
       state.online = true;
       state.sent = null;
@@ -153,12 +167,24 @@ function startTrip() {
   });
 }
 
-function choose(hospital) {
-  if (state.trip) return;
+/** Ends the present trip so that a new one can be started to another hospital. */
+async function choose(hospital) {
+  if (state.trip) {
+    if (!state.changing) return;
+    const { tripId } = state.trip;
+    try {
+      await serial(() => api('POST', `/trips/${tripId}/end`));
+    } catch (error) {
+      if (error.status !== 404) return fail(error);
+    }
+    clearTrip();
+  }
   state.hospital = hospital;
+  openList(false);
   if (usable(state.fix) && !isStale(state.fix)) return startTrip();
   text('finder-note', `Waiting for GPS, then routing to ${hospital.name}.`);
   if (!state.watching) toggleGps();
+  render();
 }
 
 function sendPosition() {
@@ -173,11 +199,14 @@ function sendPosition() {
         latitude,
         longitude,
         accuracy,
-        ...(speed !== null && speed >= 0 && { speedKph: Math.min(300, speed * 3.6) })
+        ...(speed !== null && speed >= 0 && { speedKph: Math.min(300, speed * 3.6) }),
+        ...(fix.simulated && { simulated: true })
       });
       state.online = true;
       applyTrip(update);
       if (update.changed) toast('You left the route. Here is the new one.');
+      else if (update.routingUnavailable)
+        toast('Cannot re-check the route right now. Keeping this one.');
       render();
     } catch (error) {
       // Gone or ended elsewhere: there is nothing left to follow.
@@ -197,6 +226,33 @@ function acceptOffer() {
       fail(error);
     }
     render();
+  });
+}
+
+/** Recalculates from the present position, on the driver's request. */
+function reroute() {
+  const { trip, fix } = state;
+  if (!trip || !usable(fix) || isStale(fix))
+    return toast('Start GPS to reroute from where you are.');
+  const button = byId('btn-reroute');
+  if (button.disabled) return;
+  button.disabled = true;
+  toast('Finding the best route…');
+  serial(async () => {
+    try {
+      const next = await api('POST', `/trips/${trip.tripId}/reroute`, {
+        latitude: fix.latitude,
+        longitude: fix.longitude
+      });
+      state.online = true;
+      applyTrip(next);
+      toast(`Best route now: ${duration(next.route.durationSeconds)}.`);
+      render();
+    } catch (error) {
+      fail(error);
+    } finally {
+      button.disabled = false;
+    }
   });
 }
 
@@ -240,8 +296,11 @@ async function resume() {
 const here = () => (usable(state.fix) ? state.fix : HOME);
 
 let listRequest = 0;
+/** The list covers the map, so it is shown only while a hospital is being chosen. */
+const openList = (open) => byId('finder').classList.toggle('open', open);
+
 async function loadHospitals() {
-  if (!state.key || state.trip) return;
+  if (state.trip && !state.changing) return;
   const from = here();
   const request = ++listRequest;
   const query = new URLSearchParams({
@@ -284,30 +343,29 @@ async function loadHospitals() {
 
 async function loadReports() {
   state.reportsAt = Date.now();
-  if (!state.key) return;
   try {
     state.reports = await api('GET', `/reports?${new URLSearchParams(map.bounds())}`);
     state.online = true;
     render();
   } catch (error) {
-    if (error.status !== 401) state.online = error.status !== 0;
+    state.online = error.status !== 0;
   }
 }
 
 async function loadTraffic() {
   state.roadsAt = Date.now();
-  if (!state.key) return;
   try {
     state.roads = await api('GET', `/traffic?${new URLSearchParams(map.bounds())}`);
     render();
   } catch (error) {
-    if (error.status !== 401) state.online = error.status !== 0;
+    state.online = error.status !== 0;
   }
 }
 
 async function report(type) {
   const { fix } = state;
   if (!usable(fix) || isStale(fix)) return toast('Start GPS to report where you are.');
+  if (fix.simulated) return toast('A test drive cannot report real roads.');
   try {
     const { id } = await api('POST', '/reports', {
       latitude: fix.latitude,
@@ -338,6 +396,7 @@ async function keepScreenOn() {
 
 function onFix(fix) {
   if (!state.watching) return;
+  state.gpsError = '';
   state.fix = fix;
   followRoute();
   if (state.hospital && !state.trip && usable(fix)) startTrip();
@@ -356,13 +415,33 @@ function toggleGps() {
     return render();
   }
   const reason = unavailableReason();
-  if (reason) return toast(reason);
+  if (reason) {
+    state.gpsError = reason;
+    return render();
+  }
+  state.gpsError = '';
   state.watching = true;
   keepScreenOn();
   stopWatching = watchPosition(onFix, ({ denied, message }) => {
-    toast(message);
+    state.gpsError = message;
     if (denied) toggleGps();
+    else render();
   });
+  render();
+}
+
+/** The rest of the route from where the test drive is. */
+const routeAhead = () =>
+  state.path ? state.path.geometry.slice(snap(state.path, state.fix ?? HOME).next) : [];
+
+function startSimulation() {
+  stopWatching();
+  state.watching = true;
+  state.gpsError = '';
+  state.sent = null;
+  state.fix = null;
+  const from = state.path ? pointAt(state.path, state.progress) : HOME;
+  stopWatching = simulatePosition(from, routeAhead, onFix);
   render();
 }
 
@@ -389,17 +468,28 @@ function offerText({ reason, savingSeconds, route }) {
 function gpsLabel() {
   const { watching, fix } = state;
   if (!watching) return 'GPS off';
+  if (fix?.simulated) return 'SIMULATED GPS';
   if (!fix) return 'Finding GPS';
   if (isStale(fix)) return 'GPS stale';
   return `GPS ±${Math.round(fix.accuracy)} m`;
 }
 
 function warning() {
-  const { fix, watching, online, trip, offRoute } = state;
-  if (!online) return 'NO CONNECTION. The route is not being updated.';
-  if (!watching) return 'GPS is off. The map does not show where you are.';
-  if (fix && isStale(fix)) return 'NO NEW GPS POSITION. The map shows the last one received.';
-  if (fix && !usable(fix)) return 'GPS is too inaccurate to navigate by.';
+  const { fix, watching, online, trip, offRoute, gpsError } = state;
+  if (!online) return 'No connection: the route is not being updated.';
+  if (!fix && gpsError) return gpsError;
+  if (watching && !fix) return 'Finding your location. Allow location access if asked.';
+  if (fix?.simulated) return 'Test drive: this position is simulated.';
+  if (watching && fix && !usable(fix)) {
+    const off =
+      fix.accuracy >= 1000
+        ? `${Math.round(fix.accuracy / 1000)} km`
+        : `${Math.round(fix.accuracy)} m`;
+    return `Location is only accurate to ${off}. Use a phone with GPS and precise location turned on.`;
+  }
+  if (!trip) return '';
+  if (!watching) return 'GPS is off.';
+  if (fix && isStale(fix)) return 'No new GPS position.';
   if (offRoute) return 'Off the route.';
   if (trip.route.blocksIgnored) return 'No way avoids the reported block. Take care.';
   return '';
@@ -418,18 +508,14 @@ function renderGuide() {
   text('nav-distance', `${(route.distanceKm * (1 - progress)).toFixed(1)} km`);
   const eta = done ? 'Arrived' : duration(route.durationSeconds * (1 - progress));
   text('nav-eta', eta);
-  text('arrival-in', eta);
-  text(
-    'traffic-note',
-    traffic.simulatedRoadSegments
-      ? `SIMULATED traffic on ${traffic.simulatedRoadSegments} road segments: a test, not real.`
+  const own = traffic.simulatedRoadSegments
+    ? 'SIMULATED traffic: a test.'
+    : traffic.tomtomRoadSegments
+      ? 'Time includes TomTom live traffic.'
       : traffic.liveRoadSegments
-        ? `Live traffic on ${traffic.liveRoadSegments} road segments; normal speeds elsewhere.`
-        : 'No live traffic yet: time is based on normal road speeds.'
-  );
-  const message = warning();
-  show('warning', Boolean(message));
-  if (byId('warning').textContent !== message) text('warning', message);
+        ? 'Time includes live traffic from ambulances.'
+        : 'Time is for normal road speeds.';
+  text('traffic-note', `${own} Call the hospital ahead.`);
   const offer = visibleOffer();
   show('offer', Boolean(offer));
   const wording = offer ? offerText(offer) : '';
@@ -439,11 +525,17 @@ function renderGuide() {
 function renderMap() {
   const { trip, path, fix, hospital, progress, offRoute } = state;
   let position = null;
-  if (fix) {
+  const shown = fix && fix.accuracy <= SHOWABLE_ACCURACY_M ? fix : null;
+  if (state.former && Date.now() > state.former.until) state.former = null;
+  if (shown) {
     // Direction of travel: the phone's while moving, else the road's, else the last one known.
     if (fix.heading !== null && fix.speed > HEADING_MPS) state.heading = fix.heading;
     else if (path && !offRoute) state.heading = pointAt(path, progress).heading;
-    position = { ...fix, heading: state.heading, next: state.next };
+    // On the route, the vehicle is drawn on the road itself rather than beside it.
+    position =
+      path && !offRoute
+        ? { ...pointAt(path, progress), heading: state.heading }
+        : { ...shown, heading: state.heading, next: state.next };
   } else if (path) {
     position = pointAt(path, 0);
   }
@@ -451,31 +543,39 @@ function renderMap() {
     key: path ? `${trip.tripId}:${path.geometry.length}:${path.length}` : position ? 'free' : '',
     path,
     position,
-    accuracy: fix?.accuracy ?? null,
-    driving: Boolean(fix),
+    accuracy: shown?.accuracy ?? null,
+    driving: Boolean(shown),
     hospital: trip ? hospital : null,
     offer: visibleOffer()?.route.geometry,
+    former: state.former?.geometry,
+    congestion: trip?.route.congestion,
     reports: state.reports,
     roads: state.roads
   });
 }
 
 function render() {
-  const { trip, fix, watching, online, vehicle } = state;
-  show('finder', !trip);
-  show('guide', Boolean(trip));
+  const { trip, fix, watching, online } = state;
+  show('finder', !trip || state.changing);
+  show('tomtom-credit', state.tomtom);
+  show('guide', Boolean(trip) && !state.changing);
   if (trip) renderGuide();
-  else text('arrival-in', '—');
   const moving = fix && !isStale(fix) && fix.speed !== null;
-  text('nav-speed', moving ? `${Math.round(fix.speed * 3.6)} km/h` : '—');
+  show('nav-speed', moving);
+  text('nav-speed', moving ? `${Math.round(fix.speed * 3.6)} km/h` : '');
+  const message = warning();
+  show('warning', Boolean(message));
+  if (byId('warning-text').textContent !== message) text('warning-text', message);
+  // Offered only where the device cannot say where it is.
+  show('btn-simulate', Boolean(state.gpsError) || (watching && Boolean(fix) && !usable(fix)));
+  byId('finder').classList.toggle('waiting', Boolean(state.hospital));
   text('gps-state', gpsLabel());
   text('net-state', online ? 'Online' : 'Offline');
   setIcon(byId('net-icon'), online ? 'wifi' : 'wifi-off');
   setIcon(byId('gps-icon'), watching ? 'pause' : 'play');
   text('gps-label', watching ? 'Stop GPS' : 'Start GPS');
-  text('vehicle-name', VEHICLE_NAMES[vehicle.type]);
-  byId('btn-vehicle').disabled = Boolean(trip);
   byId('btn-end').disabled = !trip;
+  show('btn-reroute', Boolean(trip) && !state.changing);
   byId('btn-report').disabled = !(online && usable(fix));
   renderMap();
 }
@@ -483,40 +583,6 @@ function render() {
 // --- Wiring ------------------------------------------------------------------
 
 function wire() {
-  byId('key-dialog').addEventListener('cancel', (event) => {
-    if (!state.key) event.preventDefault();
-  });
-  byId('key-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    state.key = byId('key-input').value.trim();
-    try {
-      await api('GET', '/reports?south=0&north=0&west=0&east=0');
-    } catch (error) {
-      return text('key-error', error.status === 401 ? 'That key was not accepted.' : error.message);
-    }
-    save('key', state.key);
-    byId('key-input').value = '';
-    byId('key-dialog').close();
-    await resume();
-    loadHospitals();
-    loadReports();
-  });
-  byId('btn-key').addEventListener('click', () => askKey());
-  byId('btn-vehicle').addEventListener('click', () => {
-    const form = byId('vehicle-form');
-    for (const field of form.querySelectorAll('[name]')) {
-      field.value = state.vehicle[field.name] ?? '';
-    }
-    byId('vehicle-dialog').showModal();
-  });
-  byId('vehicle-form').addEventListener('submit', (event) => {
-    const entries = [...new FormData(event.target)]
-      .filter(([, value]) => value !== '')
-      .map(([name, value]) => [name, name === 'type' ? value : Number(value)]);
-    state.vehicle = Object.fromEntries(entries);
-    save('vehicle', state.vehicle);
-    render();
-  });
   byId('btn-report').addEventListener('click', () => {
     byId('report-dialog').returnValue = '';
     byId('report-dialog').showModal();
@@ -525,13 +591,32 @@ function wire() {
     if (event.target.returnValue) report(event.target.returnValue);
   });
   let typing;
+  byId('search').addEventListener('focus', () => openList(true));
+  byId('search').addEventListener('keydown', (event) => event.key === 'Escape' && openList(false));
+  byId('nav-map').addEventListener('pointerdown', () => {
+    if (state.changing) {
+      state.changing = false;
+      render();
+    }
+    openList(false);
+    byId('search').blur();
+  });
   byId('search').addEventListener('input', () => {
+    openList(true);
     clearTimeout(typing);
     typing = setTimeout(loadHospitals, 300);
   });
   document.addEventListener('visibilitychange', keepScreenOn);
   byId('btn-gps').addEventListener('click', toggleGps);
+  byId('btn-simulate').addEventListener('click', startSimulation);
+  byId('btn-change').addEventListener('click', () => {
+    state.changing = true;
+    render();
+    loadHospitals();
+    byId('search').focus();
+  });
   byId('btn-end').addEventListener('click', endTrip);
+  byId('btn-reroute').addEventListener('click', reroute);
   byId('offer-accept').addEventListener('click', acceptOffer);
   byId('offer-keep').addEventListener('click', keepCurrent);
   byId('btn-zoom-in').addEventListener('click', map.zoomIn);
@@ -541,6 +626,11 @@ function wire() {
     sendPosition();
     if (Date.now() - state.reportsAt >= REPORTS_EVERY_MS) loadReports();
     if (Date.now() - state.roadsAt >= TRAFFIC_EVERY_MS) loadTraffic();
+    // Only while somebody is looking: a hidden page would spend the allowance for nothing.
+    if (Date.now() - state.tomtomAt >= TOMTOM_EVERY_MS && document.visibilityState === 'visible') {
+      state.tomtomAt = Date.now();
+      map.refreshTraffic();
+    }
     render();
   }, 1000);
 }
@@ -548,5 +638,5 @@ function wire() {
 drawIcons();
 wire();
 render();
-if (state.key) resume().then(loadHospitals);
-else askKey();
+toggleGps(); // like any map app: ask for the location at once
+resume().then(loadHospitals);
